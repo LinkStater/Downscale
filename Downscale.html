@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <title>Conversor de Sprite Sheet para Pixel Art 1:1</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #12141a;
+      color: #e2e8f0;
+      max-width: 900px;
+      margin: 2rem auto;
+      padding: 0 1rem;
+    }
+    .panel {
+      background: #1e222d;
+      padding: 1.25rem;
+      border-radius: 8px;
+      margin-bottom: 1.5rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+      align-items: flex-end;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      font-size: 0.85rem;
+      gap: 0.35rem;
+      color: #94a3b8;
+    }
+    input, button {
+      background: #0f1117;
+      border: 1px solid #334155;
+      color: #f8fafc;
+      padding: 0.5rem 0.75rem;
+      border-radius: 6px;
+      font-size: 0.95rem;
+    }
+    input[type="number"] { width: 85px; }
+    button {
+      background: #2563eb;
+      border-color: #3b82f6;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button:hover { background: #1d4ed8; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .preview-area {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 1.5rem;
+      align-items: start;
+    }
+    .box {
+      background: #1e222d;
+      padding: 1rem;
+      border-radius: 8px;
+      overflow-x: auto;
+    }
+    .checkerboard {
+      background-image: linear-gradient(45deg, #2a2f3d 25%, transparent 25%),
+                        linear-gradient(-45deg, #2a2f3d 25%, transparent 25%),
+                        linear-gradient(45deg, transparent 75%, #2a2f3d 75%),
+                        linear-gradient(-45deg, transparent 75%, #2a2f3d 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
+      image-rendering: pixelated;
+      border: 1px solid #334155;
+      display: block;
+    }
+    h3 { margin-top: 0; font-size: 1rem; color: #cbd5e1; }
+    #info { font-size: 0.85rem; color: #38bdf8; margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+  <h2>Conversor de Sprite Sheet para Pixel Art (1:1)</h2>
+
+  <div class="panel">
+    <label>
+      1. Carregar Sprite Sheet (.png)
+      <input type="file" id="fileInput" accept="image/png,image/webp,image/jpeg">
+    </label>
+    <label>
+      Frames na linha
+      <input type="number" id="frameCount" value="6" min="1" max="32">
+    </label>
+    <label>
+      Largura do Frame (px)
+      <input type="number" id="frameW" value="24" min="4" max="256">
+    </label>
+    <label>
+      Altura do Frame (px)
+      <input type="number" id="frameH" value="36" min="4" max="256">
+    </label>
+    <label>
+      FPS Preview
+      <input type="number" id="fps" value="8" min="1" max="60">
+    </label>
+    <button id="downloadBtn" disabled>Baixar PNG (1:1)</button>
+  </div>
+
+  <div class="preview-area">
+    <div class="box">
+      <h3>Sprite Sheet Resultante (Ampliado 4x na tela)</h3>
+      <canvas id="sheetCanvas" class="checkerboard"></canvas>
+      <div id="info">Carregue uma imagem para começar.</div>
+    </div>
+
+    <div class="box">
+      <h3>Preview Animado</h3>
+      <canvas id="animCanvas" class="checkerboard"></canvas>
+    </div>
+  </div>
+
+  <script>
+    const fileInput = document.getElementById('fileInput');
+    const frameCountInput = document.getElementById('frameCount');
+    const frameWInput = document.getElementById('frameW');
+    const frameHInput = document.getElementById('frameH');
+    const fpsInput = document.getElementById('fps');
+    const downloadBtn = document.getElementById('downloadBtn');
+    const sheetCanvas = document.getElementById('sheetCanvas');
+    const animCanvas = document.getElementById('animCanvas');
+    const info = document.getElementById('info');
+
+    const sheetCtx = sheetCanvas.getContext('2d');
+    const animCtx = animCanvas.getContext('2d');
+
+    let sourceImg = null;
+    let exportCanvas = document.createElement('canvas');
+    let exportCtx = exportCanvas.getContext('2d');
+    let animTimer = null;
+    let currentFrame = 0;
+
+    fileInput.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        sourceImg = img;
+        processSpriteSheet();
+      };
+      img.src = URL.createObjectURL(file);
+    });
+
+    [frameCountInput, frameWInput, frameHInput, fpsInput].forEach(el => {
+      el.addEventListener('input', () => {
+        if (sourceImg) processSpriteSheet();
+      });
+    });
+
+    // Detecta os blocos horizontais de pixels opacos (cada sprite)
+    function detectSprites(imgData, w, h, expectedCount) {
+      const data = imgData.data;
+      const colHasPixel = new Array(w).fill(false);
+
+      for (let x = 0; x < w; x++) {
+        for (let y = 0; y < h; y++) {
+          const alpha = data[(y * w + x) * 4 + 3];
+          if (alpha > 20) {
+            colHasPixel[x] = true;
+            break;
+          }
+        }
+      }
+
+      const spans = [];
+      let inSpan = false;
+      let startX = 0;
+
+      for (let x = 0; x < w; x++) {
+        if (colHasPixel[x] && !inSpan) {
+          inSpan = true;
+          startX = x;
+        } else if (!colHasPixel[x] && inSpan) {
+          inSpan = false;
+          if (x - startX > 4) spans.push({ x1: startX, x2: x - 1 });
+        }
+      }
+      if (inSpan && w - startX > 4) spans.push({ x1: startX, x2: w - 1 });
+
+      // Se a detecção automática achar exatamente o número esperado, usa os centros reais
+      if (spans.length === expectedCount) {
+        return spans.map(s => {
+          let minY = h, maxY = 0;
+          for (let y = 0; y < h; y++) {
+            for (let x = s.x1; x <= s.x2; x++) {
+              if (data[(y * w + x) * 4 + 3] > 20) {
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+              }
+            }
+          }
+          return { x: s.x1, y: minY, w: s.x2 - s.x1 + 1, h: maxY - minY + 1 };
+        });
+      }
+
+      // Fallback: divide igualmente na horizontal
+      const sliceW = Math.floor(w / expectedCount);
+      return Array.from({ length: expectedCount }, (_, i) => ({
+        x: i * sliceW, y: 0, w: sliceW, h: h
+      }));
+    }
+
+    function processSpriteSheet() {
+      const count = parseInt(frameCountInput.value) || 6;
+      const targetW = parseInt(frameWInput.value) || 24;
+      const targetH = parseInt(frameHInput.value) || 36;
+
+      // Lê a imagem original em um canvas auxiliar
+      const tempCanvas = document.createElement('canvas');
+      tempCanvas.width = sourceImg.width;
+      tempCanvas.height = sourceImg.height;
+      const tempCtx = tempCanvas.getContext('2d');
+      tempCtx.drawImage(sourceImg, 0, 0);
+      const srcData = tempCtx.getImageData(0, 0, sourceImg.width, sourceImg.height);
+
+      const boxes = detectSprites(srcData, sourceImg.width, sourceImg.height, count);
+
+      // Encontra a maior altura e largura entre os frames detectados para manter escala uniforme
+      const maxBoxW = Math.max(...boxes.map(b => b.w));
+      const maxBoxH = Math.max(...boxes.map(b => b.h));
+      const scale = Math.min(targetW / maxBoxW, targetH / maxBoxH);
+
+      exportCanvas.width = targetW * count;
+      exportCanvas.height = targetH;
+      exportCtx.clearRect(0, 0, exportCanvas.width, exportCanvas.height);
+
+      const outImgData = exportCtx.createImageData(exportCanvas.width, exportCanvas.height);
+      const out = outImgData.data;
+
+      boxes.forEach((box, idx) => {
+        const scaledW = Math.round(box.w * scale);
+        const scaledH = Math.round(box.h * scale);
+        const offsetX = idx * targetW + Math.floor((targetW - scaledW) / 2);
+        const offsetY = targetH - scaledH; // Alinha pela base (pés no chão)
+
+        // Amostragem Nearest-Neighbor pura (centro do pixel)
+        for (let py = 0; py < scaledH; py++) {
+          const srcY = Math.min(box.y + box.h - 1, Math.floor(box.y + (py + 0.5) / scale));
+          for (let px = 0; px < scaledW; px++) {
+            const srcX = Math.min(box.x + box.w - 1, Math.floor(box.x + (px + 0.5) / scale));
+
+            const srcIdx = (srcY * sourceImg.width + srcX) * 4;
+            const dstX = offsetX + px;
+            const dstY = offsetY + py;
+
+            if (dstX >= 0 && dstX < exportCanvas.width && dstY >= 0 && dstY < exportCanvas.height) {
+              const dstIdx = (dstY * exportCanvas.width + dstX) * 4;
+              // Remove semitransparência nas bordas para pixel art nítido
+              const alpha = srcData.data[srcIdx + 3] > 128 ? 255 : 0;
+              out[dstIdx] = srcData.data[srcIdx];
+              out[dstIdx + 1] = srcData.data[srcIdx + 1];
+              out[dstIdx + 2] = srcData.data[srcIdx + 2];
+              out[dstIdx + 3] = alpha;
+            }
+          }
+        }
+      });
+
+      exportCtx.putImageData(outImgData, 0, 0);
+
+      // Renderiza preview ampliado 4x
+      const zoom = 4;
+      sheetCanvas.width = exportCanvas.width * zoom;
+      sheetCanvas.height = exportCanvas.height * zoom;
+      sheetCtx.imageSmoothingEnabled = false;
+      sheetCtx.clearRect(0, 0, sheetCanvas.width, sheetCanvas.height);
+      sheetCtx.drawImage(exportCanvas, 0, 0, sheetCanvas.width, sheetCanvas.height);
+
+      info.textContent = `Tamanho final do arquivo: ${exportCanvas.width}x${exportCanvas.height}px (${count} frames de ${targetW}x${targetH}px)`;
+      downloadBtn.disabled = false;
+
+      startAnimationPreview(count, targetW, targetH, zoom);
+    }
+
+    function startAnimationPreview(count, frameW, frameH, zoom) {
+      if (animTimer) clearInterval(animTimer);
+      animCanvas.width = frameW * zoom * 1.5;
+      animCanvas.height = frameH * zoom * 1.5;
+      animCtx.imageSmoothingEnabled = false;
+
+      const fps = parseInt(fpsInput.value) || 8;
+      currentFrame = 0;
+
+      animTimer = setInterval(() => {
+        animCtx.clearRect(0, 0, animCanvas.width, animCanvas.height);
+        animCtx.drawImage(
+          exportCanvas,
+          currentFrame * frameW, 0, frameW, frameH,
+          0, 0, animCanvas.width, animCanvas.height
+        );
+        currentFrame = (currentFrame + 1) % count;
+      }, 1000 / fps);
+    }
+
+    downloadBtn.addEventListener('click', () => {
+      const link = document.createElement('a');
+      link.download = `spritesheet_${exportCanvas.width}x${exportCanvas.height}.png`;
+      link.href = exportCanvas.toDataURL('image/png');
+      link.click();
+    });
+  </script>
+</body>
+</html>
